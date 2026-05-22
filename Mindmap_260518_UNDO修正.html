@@ -351,6 +351,7 @@
             <label class="icon-button bg-gray-200 hover:bg-yellow-200 cursor-pointer" title="読込"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z" /></svg><input type="file" id="loadFileInput" class="hidden" accept=".json"></label>
             <input type="file" id="importTabInput" class="hidden" accept=".json"> 
             <button id="printSettingsBtn" class="icon-button bg-gray-200 hover:bg-blue-200" title="印刷"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" /></svg></button>
+            <button id="copyWordBtn" class="icon-button bg-gray-200 hover:bg-blue-200" title="Wordオートシェイプとしてコピー"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" /></svg></button>
         </div>
         <!-- タブ・その他 -->
         <div class="flex items-center space-x-1 px-2 border-r border-gray-300">
@@ -898,8 +899,148 @@
                 showToast(this.dragChildrenWithParent ? '子ノード追従: ON（親と一緒に子も移動）' : '子ノード追従: OFF（親のみ移動。Shiftで一時反転）', 'info');
             }
             changeDrawArea(mode) { const activeState = this.getActiveTabState(); if (!activeState || !DRAW_AREA_SIZES[mode]) return; if (activeState.drawAreaMode === mode) return; activeState.drawAreaMode = mode; activeState.isDirty = true; this._drawDrawAreaBorder(); this.updateToolbar(); const bounds = this.getDrawAreaBounds(); if (bounds) { /* ルートノードを用紙中央に配置し、全ノードを相対移動 */ const rootId = this._findRootNodeId(activeState); const rootNode = rootId ? activeState.nodes.get(rootId) : null; if (rootNode) { const targetCenterX = bounds.x + bounds.width / 2; const targetCenterY = bounds.y + bounds.height / 2; const dx = targetCenterX - (rootNode.x + rootNode.width / 2); const dy = targetCenterY - (rootNode.y + rootNode.height / 2); if (Math.abs(dx) > 1 || Math.abs(dy) > 1) { activeState.nodes.forEach(n => { n.updatePosition(n.x + dx, n.y + dy); }); } } /* はみ出たノードをクランプ */ let moved = false; activeState.nodes.forEach(n => { const c = this.clampToDrawArea(n.x, n.y, n.width, n.height); if (n.x !== c.x || n.y !== c.y) { n.updatePosition(c.x, c.y); moved = true; } }); this.renderAllConnections(); this.recordHistory('描画範囲変更'); /* ビューを用紙中央にフィット */ const pad = 30; const vw = (this.svgElement.clientWidth || 800) / activeState.zoomLevel; const vh = (this.svgElement.clientHeight || 600) / activeState.zoomLevel; activeState.viewBox.x = bounds.x + bounds.width / 2 - vw / 2; activeState.viewBox.y = bounds.y + bounds.height / 2 - vh / 2; this.applyPanZoomTransform(); } else { /* 無制限モードに切替 */ this.recordHistory('描画範囲変更'); } this._saveTabsToLocalStorage(); }
+            copyToWordAsVML() {
+                const activeState = this.getActiveTabState();
+                if (!activeState) return;
+
+                let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+                activeState.nodes.forEach(n => {
+                    minX = Math.min(minX, n.x);
+                    minY = Math.min(minY, n.y);
+                    maxX = Math.max(maxX, n.x + n.width);
+                    maxY = Math.max(maxY, n.y + n.height);
+                });
+
+                if (minX === Infinity) {
+                    showToast('コピーするノードがありません', 'info');
+                    return;
+                }
+
+                const pad = 20;
+                const width = maxX - minX + pad * 2;
+                const height = maxY - minY + pad * 2;
+
+                let vmlHtml = `
+<html xmlns:v="urn:schemas-microsoft-com:vml"
+      xmlns:o="urn:schemas-microsoft-com:office:office"
+      xmlns:w="urn:schemas-microsoft-com:office:word"
+      xmlns:m="http://schemas.microsoft.com/office/2004/12/omml"
+      xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<style>
+v\\:* {behavior:url(#default#VML);}
+o\\:* {behavior:url(#default#VML);}
+w\\:* {behavior:url(#default#VML);}
+.shape {behavior:url(#default#VML);}
+</style>
+</head>
+<body>
+<div style="position:relative;width:${width}pt;height:${height}pt;">
+`;
+
+                // Render connections
+                activeState.nodes.forEach(n => {
+                    if (n.parentId) {
+                        const pN = activeState.nodes.get(n.parentId);
+                        if (pN) {
+                            const {start, end, parentExitDir, childEntryDir} = this.determineConnectionPointsAndDirections(pN, n);
+                            const startX = start.x - minX + pad;
+                            const startY = start.y - minY + pad;
+                            const endX = end.x - minX + pad;
+                            const endY = end.y - minY + pad;
+                            const color = n.connectionColor || DEFAULT_CONNECTION_COLOR;
+                            vmlHtml += `
+<v:line from="${startX}pt,${startY}pt" to="${endX}pt,${endY}pt" strokecolor="${color}" strokeweight="1.5pt">
+    <v:stroke endarrow="classic"/>
+</v:line>
+`;
+                        }
+                    }
+                });
+
+                // Render auxiliary connections
+                if (activeState.auxiliaryConnections && activeState.auxiliaryConnections.length > 0) {
+                     activeState.auxiliaryConnections.forEach(aux => {
+                         const fromNode = activeState.nodes.get(aux.fromNodeId);
+                         const toNode = activeState.nodes.get(aux.toNodeId);
+                         if (fromNode && toNode) {
+                              const {start, end} = this.determineConnectionPointsAndDirections(fromNode, toNode);
+                              const startX = start.x - minX + pad;
+                              const startY = start.y - minY + pad;
+                              const endX = end.x - minX + pad;
+                              const endY = end.y - minY + pad;
+                              const color = aux.color || DEFAULT_AUX_CONNECTION_COLOR;
+                              const dashstyle = aux.lineStyle === 'dashed' ? 'dash' : (aux.lineStyle === 'dotted' ? 'dot' : 'solid');
+                              vmlHtml += `
+<v:line from="${startX}pt,${startY}pt" to="${endX}pt,${endY}pt" strokecolor="${color}" strokeweight="1.5pt">
+    <v:stroke endarrow="classic" dashstyle="${dashstyle}"/>
+</v:line>
+`;
+                         }
+                     });
+                }
+
+                // Render nodes
+                activeState.nodes.forEach(n => {
+                    const x = n.x - minX + pad;
+                    const y = n.y - minY + pad;
+                    const w = n.width;
+                    const h = n.height;
+                    const bg = n.backgroundColor || n.theme.bgColor;
+                    const color = n.textColor || n.theme.textColor;
+                    const strokeColor = n.strokeColor || '#212121';
+
+                    const text = (n.text || '').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+                    const fontFamily = n.fontFamily || DEFAULT_FONT_FAMILY;
+                    const fontSize = n.fontSize || DEFAULT_FONT_SIZE;
+                    const textAlign = n.textAlign || 'center';
+
+                    // Simple vertical centering hack for Word VML
+                    const marginTop = (h / 2) - (fontSize / 2) - 4;
+
+                    let tag = 'v:rect';
+                    let attrs = `style="position:absolute;left:${x}pt;top:${y}pt;width:${w}pt;height:${h}pt" fillcolor="${bg}" strokecolor="${strokeColor}" strokeweight="1.5pt"`;
+
+                    if (n.nodeShape === 'rounded-rect' || !n.nodeShape) {
+                        tag = 'v:roundrect';
+                        attrs += ' arcsize="0.2"';
+                    } else if (n.nodeShape === 'ellipse') {
+                        tag = 'v:oval';
+                    }
+
+                    vmlHtml += `
+<${tag} ${attrs}>
+    <v:textbox inset="0,0,0,0">
+        <div style="text-align:${textAlign};font-family:${fontFamily.split(',')[0].replace(/'/g, '')};font-size:${fontSize}pt;color:${color};margin-top:${marginTop}pt;">
+            ${text}
+        </div>
+    </v:textbox>
+</${tag}>
+`;
+                });
+
+                vmlHtml += `
+</div>
+</body>
+</html>
+`;
+                try {
+                    const blob = new Blob([vmlHtml], {type: 'text/html'});
+                    const item = new ClipboardItem({'text/html': blob});
+                    navigator.clipboard.write([item]).then(() => {
+                        showToast('Wordオートシェイプとしてコピーしました', 'success');
+                    }).catch(err => {
+                        console.error('Write failed:', err);
+                        showToast('クリップボードへのコピーに失敗しました', 'error');
+                    });
+                } catch (e) {
+                    console.error('Caught error in copyToWordAsVML', e);
+                    showToast('お使いのブラウザはClipboard APIに対応していません', 'error');
+                }
+            }
+
             _drawDrawAreaBorder() { this.drawAreaGroup.innerHTML = ''; const bounds = this.getDrawAreaBounds(); if (!bounds) return; /* 枠線 */ const border = createSvgElement('rect', { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, class: 'draw-area-border' }); this.drawAreaGroup.appendChild(border); /* 外側マスク: 巨大な矩形から描画範囲を切り抜く */ const bigPad = 100000; const maskPaths = [ `M ${-bigPad} ${-bigPad} L ${bigPad} ${-bigPad} L ${bigPad} ${bigPad} L ${-bigPad} ${bigPad} Z`, `M ${bounds.x} ${bounds.y} L ${bounds.x} ${bounds.y + bounds.height} L ${bounds.x + bounds.width} ${bounds.y + bounds.height} L ${bounds.x + bounds.width} ${bounds.y} Z` ].join(' '); const overlay = createSvgElement('path', { d: maskPaths, 'fill-rule': 'evenodd', class: 'draw-area-mask-overlay' }); this.drawAreaGroup.appendChild(overlay); }
-            _initEventListeners() { document.getElementById('newTabBtn').addEventListener('click',()=>this.addNewTab(true)); document.getElementById('newMapBtn').addEventListener('click', () => this.resetCurrentTabToNewMap()); document.getElementById('addIndependentNodeBtn').addEventListener('click', () => this.addIndependentNode()); document.getElementById('toggleGridBtn').addEventListener('click', () => this.toggleGrid()); document.getElementById('gridSizeSelect').addEventListener('change', (e) => this.changeGridSize(parseInt(e.target.value))); const drawAreaSelect = document.getElementById('drawAreaSelect'); for (const key in DRAW_AREA_SIZES) { const opt = document.createElement('option'); opt.value = key; opt.textContent = DRAW_AREA_SIZES[key].label; drawAreaSelect.appendChild(opt); } drawAreaSelect.addEventListener('change', (e) => this.changeDrawArea(e.target.value)); document.getElementById('printSettingsBtn').addEventListener('click',()=>this.showPrintModal()); document.getElementById('saveAsBtn').addEventListener('click',()=>this.saveMapAsFile()); document.getElementById('saveAllTabsBtn').addEventListener('click',()=>this.saveAllTabs()); document.getElementById('loadFileInput').addEventListener('change',e=>this.loadMapFromFile(e)); document.getElementById('importTabInput').addEventListener('change', e => this.importTabFromFile(e)); document.getElementById('undoBtn').addEventListener('click',()=>this.undo()); document.getElementById('redoBtn').addEventListener('click',()=>this.redo()); document.getElementById('fitToScreenBtn').addEventListener('click',()=>this.fitToScreen()); document.getElementById('resetViewBtn').addEventListener('click',()=>this.resetView()); document.getElementById('deleteNodeBtn').addEventListener('click',()=>this.deleteSelectedNodes()); document.getElementById('alignVerticalBtn').addEventListener('click',()=>this.alignSelectedNodesVertical()); document.getElementById('alignHorizontalBtn').addEventListener('click',()=>this.alignSelectedNodesHorizontal()); document.getElementById('allCurvedBtn').addEventListener('click',()=>this.setAllConnectionsDrawStyle('curved')); document.getElementById('allPolylineBtn').addEventListener('click',()=>this.setAllConnectionsDrawStyle('polyline')); document.getElementById('addAuxConnectionBtn').addEventListener('click',()=>{ if (this.isAddingAuxConnection) { this.cancelAuxConnectionMode(); } else { this.startAuxConnectionMode(); } });
+            _initEventListeners() { document.getElementById('newTabBtn').addEventListener('click',()=>this.addNewTab(true)); document.getElementById('copyWordBtn').addEventListener('click', () => this.copyToWordAsVML()); document.getElementById('newMapBtn').addEventListener('click', () => this.resetCurrentTabToNewMap()); document.getElementById('addIndependentNodeBtn').addEventListener('click', () => this.addIndependentNode()); document.getElementById('toggleGridBtn').addEventListener('click', () => this.toggleGrid()); document.getElementById('gridSizeSelect').addEventListener('change', (e) => this.changeGridSize(parseInt(e.target.value))); const drawAreaSelect = document.getElementById('drawAreaSelect'); for (const key in DRAW_AREA_SIZES) { const opt = document.createElement('option'); opt.value = key; opt.textContent = DRAW_AREA_SIZES[key].label; drawAreaSelect.appendChild(opt); } drawAreaSelect.addEventListener('change', (e) => this.changeDrawArea(e.target.value)); document.getElementById('printSettingsBtn').addEventListener('click',()=>this.showPrintModal()); document.getElementById('saveAsBtn').addEventListener('click',()=>this.saveMapAsFile()); document.getElementById('saveAllTabsBtn').addEventListener('click',()=>this.saveAllTabs()); document.getElementById('loadFileInput').addEventListener('change',e=>this.loadMapFromFile(e)); document.getElementById('importTabInput').addEventListener('change', e => this.importTabFromFile(e)); document.getElementById('undoBtn').addEventListener('click',()=>this.undo()); document.getElementById('redoBtn').addEventListener('click',()=>this.redo()); document.getElementById('fitToScreenBtn').addEventListener('click',()=>this.fitToScreen()); document.getElementById('resetViewBtn').addEventListener('click',()=>this.resetView()); document.getElementById('deleteNodeBtn').addEventListener('click',()=>this.deleteSelectedNodes()); document.getElementById('alignVerticalBtn').addEventListener('click',()=>this.alignSelectedNodesVertical()); document.getElementById('alignHorizontalBtn').addEventListener('click',()=>this.alignSelectedNodesHorizontal()); document.getElementById('allCurvedBtn').addEventListener('click',()=>this.setAllConnectionsDrawStyle('curved')); document.getElementById('allPolylineBtn').addEventListener('click',()=>this.setAllConnectionsDrawStyle('polyline')); document.getElementById('addAuxConnectionBtn').addEventListener('click',()=>{ if (this.isAddingAuxConnection) { this.cancelAuxConnectionMode(); } else { this.startAuxConnectionMode(); } });
 document.getElementById('toggleArrowsBtn').addEventListener('click',()=>this.toggleArrows());
 
             document.getElementById('addAuxConnectionBtn').addEventListener('mouseenter',()=>{ this.isHighlightingAux = true; this.renderAllConnections(); });
